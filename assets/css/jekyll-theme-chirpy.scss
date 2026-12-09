@@ -1,0 +1,70 @@
+---
+---
+
+/* prettier-ignore */
+@use 'main{%- if jekyll.environment == 'production' -%}.bundle{%- endif -%}';
+
+/* Custom typography & technical documentation refinements for Infra Internals */
+:root {
+  --font-family-base: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans KR', sans-serif;
+  --font-family-heading: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+body {
+  font-family: var(--font-family-base);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.content {
+  font-size: 1.02rem;
+  line-height: 1.82;
+}
+
+.content h2 {
+  margin-top: 2.6rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--main-border-color);
+  font-weight: 700;
+}
+
+.content h3 {
+  margin-top: 1.8rem;
+  margin-bottom: 0.75rem;
+  font-weight: 650;
+}
+
+/* Ensure tables scroll cleanly on mobile devices */
+.table-wrapper {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1.25rem 0;
+}
+
+.table-wrapper table {
+  min-width: 100%;
+  font-size: 0.93rem;
+}
+
+/* Mermaid diagrams responsive centering */
+.mermaid {
+  display: flex;
+  justify-content: center;
+  margin: 1.5rem 0;
+  overflow-x: auto;
+}
+
+/* Inline code subtle clarity */
+code.highlighter-rouge {
+  font-size: 0.88em;
+  padding: 0.15rem 0.38rem;
+  border-radius: 4px;
+}
+
+/* Display math: scroll inside the block instead of widening the page on mobile */
+mjx-container[display="true"] {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+}

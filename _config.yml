@@ -1,0 +1,138 @@
+# ==============================================================================
+# Infra Internals — Jekyll Theme Chirpy (v7.2+) Configuration
+# ==============================================================================
+
+theme: jekyll-theme-chirpy
+
+# Site language & timezone
+lang: ko-KR
+timezone: Asia/Seoul
+
+# Site identity
+title: Infra Internals
+tagline: Cloud Infrastructure, Kubernetes & Data Platform Engineering
+description: >-
+  클라우드 인프라, Kubernetes/GKE 내부 아키텍처, 대규모 데이터 수집 파이프라인 운영 및
+  트러블슈팅 경험을 공식 문서 기반의 기술 분석과 함께 정리하는 엔지니어링 블로그입니다.
+
+# GitHub Pages URL (User/Organization site: https://<username>.github.io)
+url: "https://hjcho-blip.github.io"
+baseurl: ""
+
+# GitHub metadata
+github:
+  username: hjcho-blip
+
+# Social & SEO metadata
+social:
+  name: HJ Cho
+  email: whguswns852@gmail.com
+  links:
+    - https://github.com/hjcho-blip
+
+# Color scheme: leave empty to follow system preference with light/dark toggle
+theme_mode:
+
+# Profile avatar (clean vector graphic included in repo)
+avatar: /assets/img/avatar.svg
+
+# Enable Right-side Table of Contents
+toc: true
+
+# Comments (disabled by default; can enable giscus later)
+comments:
+  provider:
+  giscus:
+    repo:
+    repo_id:
+    category:
+    category_id:
+    mapping:
+    strict:
+    input_position:
+    lang:
+    reactions_enabled:
+
+# Self-hosted static assets (off by default, Chirpy uses CDN)
+assets:
+  self_host:
+    enabled:
+    env:
+
+pwa:
+  enabled: true
+  cache:
+    enabled: true
+    deny_paths:
+
+paginate: 10
+
+# ------------ Build & Plugin Settings (Do not modify unless needed) ------------
+
+kramdown:
+  footnote_backlink: "&#8617;&#xfe0e;"
+  syntax_highlighter: rouge
+  syntax_highlighter_opts:
+    css_class: highlight
+    span:
+      line_numbers: false
+    block:
+      line_numbers: true
+      start_line: 1
+
+collections:
+  tabs:
+    output: true
+    sort_by: order
+
+defaults:
+  - scope:
+      path: ""
+      type: posts
+    values:
+      layout: post
+      comments: false
+      toc: true
+      permalink: /posts/:title/
+  - scope:
+      path: _drafts
+    values:
+      comments: false
+  - scope:
+      path: ""
+      type: tabs
+    values:
+      layout: page
+      permalink: /:title/
+
+sass:
+  style: compressed
+
+compress_html:
+  clippings: all
+  comments: all
+  endings: all
+  profile: false
+  blanklines: false
+  ignore:
+    envs: [development]
+
+exclude:
+  - "*.gem"
+  - "*.gemspec"
+  - docs
+  - tools
+  - README.md
+  - LICENSE
+  - purgecss.js
+  - rollup.config.js
+  - "package*.json"
+
+jekyll-archives:
+  enabled: [categories, tags]
+  layouts:
+    category: category
+    tag: tag
+  permalinks:
+    tag: /tags/:name/
+    category: /categories/:name/

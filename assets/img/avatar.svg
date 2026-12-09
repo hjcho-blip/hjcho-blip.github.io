@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="Infra Internals">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="240" height="240" rx="120" fill="url(#bg)"/>
+  <!-- Subtle infrastructure node hexagon -->
+  <polygon points="120,34 194,77 194,163 120,206 46,163 46,77" fill="none" stroke="url(#accent)" stroke-width="5" opacity="0.9"/>
+  <!-- Connected nodes motif -->
+  <circle cx="120" cy="34" r="6" fill="#38bdf8"/>
+  <circle cx="194" cy="77" r="6" fill="#38bdf8"/>
+  <circle cx="194" cy="163" r="6" fill="#818cf8"/>
+  <circle cx="120" cy="206" r="6" fill="#818cf8"/>
+  <circle cx="46" cy="163" r="6" fill="#818cf8"/>
+  <circle cx="46" cy="77" r="6" fill="#38bdf8"/>
+  <!-- Monogram II -->
+  <text x="120" y="138" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="68" font-weight="700" fill="#f8fafc" letter-spacing="4">II</text>
+</svg>
