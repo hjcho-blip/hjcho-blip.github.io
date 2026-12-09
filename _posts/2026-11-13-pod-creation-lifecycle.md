@@ -26,9 +26,9 @@ Pod 1개가 실제 리눅스 컨테이너 프로세스로 기동되기까지 관
 flowchart LR
     REQ["Client (kubectl / Controller)"] --> API["kube-apiserver<br/>AuthN -> AuthZ -> Mutating -> Schema -> Validating"]
     API --> ETCD[("etcd<br/>Pod: Pending")]
-    ETCD -.->|"Watch"| SCHED["kube-scheduler<br/>Filter -> Score -> Bind"]
+    API -.->|"Watch"| SCHED["kube-scheduler<br/>Filter -> Score -> Bind"]
     SCHED -->|"Binding"| API
-    ETCD -.->|"Watch (nodeName)"| KUBELET["kubelet<br/>SyncPod / VolumeManager / PLEG"]
+    API -.->|"Watch (nodeName)"| KUBELET["kubelet<br/>SyncPod / VolumeManager / PLEG"]
     KUBELET -->|"CRI gRPC"| RUNTIME["containerd (CRI Plugin)"]
     RUNTIME -->|"CNI Plugin"| NET["Pod Network Namespace & IP"]
     RUNTIME -->|"runc (OCI)"| PROC["Pause + App Containers"]
@@ -134,7 +134,7 @@ spec:
           mountPath: /etc/app
   containers:
     - name: worker
-      image: gcr.io/example-project/ingestion-worker:1.4.2
+      image: asia-northeast3-docker.pkg.dev/example-project/data-pipeline/ingestion-worker:1.4.2
       imagePullPolicy: IfNotPresent
       ports:
         - containerPort: 8080

@@ -78,7 +78,7 @@ $$\text{desiredReplicas} = \lceil \text{currentReplicas} \times \frac{\text{curr
 
 운영자들이 가장 자주 오해하는 지점은 **"노드 CPU가 90%면 Cluster Autoscaler가 노드를 늘려줄 것"**이라는 생각입니다. **Cluster Autoscaler는 실시간 CPU/Memory 사용률이 아니라 오직 Pod의 `requests`와 스케줄링 실패(`Unschedulable`) 여부만 판단**합니다.
 
-1. **Scale-Up 시뮬레이션:** CA는 스케줄링되지 못한 `Pending` Pod를 감지하면, 각 Node Pool(Node Group)에 가상 노드를 1개 추가했을 때 그 Pod가 배치 가능한지 스케줄러 로직으로 시뮬레이션합니다. 조건을 만족하는 Node Pool 중 Expander 정책(GKE 기본 `least-waste` 또는 우선순위 등)에 따라 노드 수를 증가시킵니다.
+1. **Scale-Up 시뮬레이션:** CA는 스케줄링되지 못한 `Pending` Pod를 감지하면, 각 Node Pool(Node Group)에 가상 노드를 1개 추가했을 때 그 Pod가 배치 가능한지 스케줄러 로직으로 시뮬레이션합니다. 조건을 만족하는 Node Pool 중 Expander 정책에 따라 확장할 풀을 골라 노드 수를 증가시킵니다. 오픈소스 CA는 `--expander`(`random`, `least-waste`, `priority` 등)로 정책을 지정하지만, GKE는 이 설정을 사용자에게 열지 않고 비용이 낮은 풀을 우선 확장하려고 시도합니다.
 2. **Scale-Down 조건과 차단 요인(Blockers):** 노드 내 Pod들의 `requests` 합계가 노드 용량의 기본 50% 미만인 상태가 기본 10분(`scale-down-unneeded-time`) 이상 유지되어야 축소 후보가 됩니다. 단, 아래 조건 중 하나라도 해당하면 Scale-Down이 **차단**됩니다.
    * `PodDisruptionBudget(PDB)` 제약 때문에 Pod를 Evict할 수 없는 경우
    * `kube-system` 네임스페이스의 비-DaemonSet Pod가 PDB 없이 해당 노드에 떠 있는 경우
@@ -171,6 +171,11 @@ spec:
 트래픽 급증 시 **VM 프로비저닝 대기 구간**을 단축하기 위해, 음수 PriorityClass를 가진 경량 `pause` Pod로 클러스터에 일정량(예: 노드 1~2대 분량)의 유휴 공간(Buffer)을 미리 확보해 두는 기법입니다.
 
 ```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: overprovisioning
+---
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
@@ -183,7 +188,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: cluster-overprovisioner
-  namespace: kube-system
+  namespace: overprovisioning
 spec:
   replicas: 2
   selector:
@@ -205,6 +210,8 @@ spec:
               memory: "4Gi"
 ```
 
+> Pause Pod는 `kube-system`이 아닌 전용 네임스페이스에 둡니다. PDB 없는 `kube-system`의 비-DaemonSet Pod는 Cluster Autoscaler의 Scale-Down 차단 조건(위 3절)에 해당해, 버퍼용 노드가 줄어들지 않는 원인이 됩니다.
+
 실제 서비스 Pod(기본 Priority `0`)가 스케일아웃되면 즉시 `overprovisioner` Pod를 **선점(Preempt)**해 이미 떠 있는 노드에 빠르게 배치되고, 밀려난 `overprovisioner` Pod가 `Pending` 상태가 되어 **백그라운드에서 Cluster Autoscaler의 노드 확장을 트리거**합니다.
 
 ---
@@ -220,14 +227,17 @@ kubectl describe hpa <hpa-name> -n <namespace>
 kubectl get configmap cluster-autoscaler-status -n kube-system -o yaml
 
 # 3. Cluster Autoscaler 관련 이벤트 확인
-kubectl get events --all-namespaces --field-selector source=cluster-autoscaler --sort-by='.lastTimestamp'
+kubectl get events --all-namespaces --field-selector source=cluster-autoscaler --sort-by='.metadata.creationTimestamp'
+
+# 4. (GKE) Cloud Logging의 Cluster Autoscaler 가시성 로그에서 Scale-Up/Down 결정과 차단 사유(messageId) 확인
+#    log_id("container.googleapis.com/cluster-autoscaler-visibility")
 ```
 
 | 증상 | 점검 포인트 |
 |---|---|
 | HPA `TARGETS`가 `<unknown>/60%` 표시 | 대상 Pod의 `resources.requests` 누락 여부, `metrics-server` 정상 동작 여부 확인 |
 | Pod가 `Pending`인데 노드가 늘어나지 않음 | Node Pool의 `max-nodes` 상한 도달, 클라우드 VPC IP/CPU Quota 초과, `PodAntiAffinity`/Taint로 인해 새 노드를 추가해도 배치 불가능한 제약 조건 여부 확인 |
-| 유휴 노드가 많은데 Scale-Down이 안 됨 | `cluster-autoscaler-status` 또는 CA 이벤트에서 `scale.down.error` / `no.scale.down.node.pod.has.local.storage` / PDB 차단 사유 확인 |
+| 유휴 노드가 많은데 Scale-Down이 안 됨 | `cluster-autoscaler-status`와 CA 이벤트에서 PDB·로컬 스토리지 등 차단 사유 확인. GKE에서는 가시성 로그의 `noScaleDown` 이벤트 messageId(예: `no.scale.down.node.pod.kube.system.unmovable`)로 원인 Pod를 확인 |
 
 ---
 
@@ -260,4 +270,4 @@ kubectl get events --all-namespaces --field-selector source=cluster-autoscaler -
 * [Kubernetes Official Docs — HPA Algorithm Details & Scaling Policies](https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/#algorithm-details)
 * [Kubernetes SIG Autoscaling — Cluster Autoscaler FAQ](https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md)
 * [Google Cloud Docs — GKE Cluster Autoscaler](https://cloud.google.com/kubernetes-engine/docs/concepts/cluster-autoscaler)
-* [Google Cloud Docs — Best Practices for Running Cost-Optimized Kubernetes Applications on GKE (Overprovisioning)](https://cloud.google.com/architecture/best-practices-for-running-cost-optimized-kubernetes-applications-on-gke)
+* [Google Cloud Docs — Best practices for running cost-effective Kubernetes applications on GKE (Overprovisioning)](https://cloud.google.com/architecture/best-practices-for-running-cost-effective-kubernetes-applications-on-gke)

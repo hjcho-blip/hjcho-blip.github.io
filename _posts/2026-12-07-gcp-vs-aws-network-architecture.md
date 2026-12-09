@@ -15,7 +15,7 @@ description: "GCP의 Global VPC 모델과 AWS의 Regional VPC 모델을 중심�
 GCP에서 AWS로, 혹은 AWS에서 GCP로 아키텍처를 확장하거나 멀티클라우드·하이브리드 네트워크를 설계할 때 가장 많이 발생하는 실수는 **한쪽 클라우드의 네트워크 멘탈 모델을 다른 쪽에 그대로 대입하는 것**입니다.
 
 * AWS의 전통적인 Zonal 패턴에 익숙한 엔지니어가 GCP를 다룰 때: "AZ마다 Public Subnet / Private Subnet과 별도 NAT 리소스를 수동으로 쪼개야 한다"고 오해해 불필요하게 복잡한 서브넷 구조를 설계하는 경우가 많습니다.
-* GCP 경험자가 AWS를 다룰 때: "리전 간 내부 통신이 기본으로 열려 있을 것"이라 가정하거나, AZ를 걸치는 단일 서브넷을 만들려다 설계 단계에서 막히게 됩니다.
+* GCP 경험자가 AWS를 다룰 때: "리전 간 사설 라우팅이 자동으로 될 것"이라 가정하거나, AZ를 걸치는 단일 서브넷을 만들려다 설계 단계에서 막히게 됩니다.
 
 두 클라우드의 차이는 단순 용어(Naming) 차이가 아니라 **네트워크 리소스의 지리적 추상화 범위(Global vs Regional vs Zonal)와 장애 격리 모델의 차이**에서 출발합니다.
 
@@ -67,9 +67,9 @@ flowchart TB
 | **VPC 범위 (Scope)** | **Global** (단일 VPC가 전 세계 리전을 포괄, VPC 자체 CIDR 없음) | **Regional** (리전마다 별도 VPC 생성, VPC 단위 CIDR 블록 지정) |
 | **Subnet 범위 (Scope)** | **Regional** (하나의 서브넷이 해당 리전의 모든 Zone을 자동 포괄) | **Zonal (Single AZ)** (AZ마다 별도의 서브넷을 생성해야 함) |
 | **Public vs Private Subnet 구분** | 별도의 서브넷 유형 구분 없음. VM의 External IP 유무 + Cloud NAT + Firewall로 제어 | Route Table에 **Internet Gateway(IGW)** 경로가 있으면 Public, NAT Gateway 경로면 Private |
-| **리전 간 내부 통신** | 동일 Global VPC 내 서브넷 간 **기본 사설 라우팅 자동 제공** | 별도 VPC이므로 **Inter-Region VPC Peering** 또는 **Transit Gateway Peering** 구성 필요 |
+| **리전 간 내부 통신** | 동일 Global VPC 내 서브넷 간 **사설 라우팅(Subnet Route) 자동 제공**. 단, 통신 허용 여부는 방화벽이 결정하며 Custom Mode VPC에는 내부 허용 규칙이 기본으로 없어 직접 만들어야 함 | 별도 VPC이므로 **Inter-Region VPC Peering** 또는 **Transit Gateway Peering** 구성 필요 |
 | **Outbound NAT** | **Cloud NAT:** 리전 단위 관리형 소프트웨어 정의 서비스(별도 프록시 VM 운영 불필요) | **NAT Gateway:** 기존 **Zonal NAT Gateway**(단일 AZ 배치)와 2025년 11월 19일 출시된 **Regional NAT Gateway**(리전 내 멀티 AZ 자동 확장) 중 아키텍처 요구에 따라 선택 |
-| **Firewall / 보안 계층** | **VPC Firewall Rules / Hierarchical Firewall Policies** (Stateful, Target Tag / Service Account 기반) | **Security Group** (Stateful, ENI 단위) + **Network ACL** (Stateless, Subnet 단위) 이중 계층 |
+| **Firewall / 보안 계층** | **VPC Firewall Rules** (Stateful, 네트워크 태그 / 서비스 계정으로 대상 지정) + **Firewall Policies**(계층형·네트워크, 네트워크 태그 대신 대상 VPC 네트워크·서비스 계정·보안 태그로 지정하며 정책 종류별 지원 범위가 다름) | **Security Group** (Stateful, ENI 단위) + **Network ACL** (Stateless, Subnet 단위) 이중 계층 |
 | **L7 Load Balancing 및 글로벌 진입** | **Global External Application LB:** 단일 **Anycast 글로벌 IP** 기반의 글로벌 L7 리버스 프록시·로드밸런서 | **ALB (Regional):** 리전별 L7 로드밸런서. 글로벌 정적 Anycast 진입·네트워크 가속은 **AWS Global Accelerator**, CDN·엣지 캐싱은 **Amazon CloudFront**로 목적 분리 |
 | **Multi-VPC / 대규모 연결** | **Shared VPC** (Host-Service 프로젝트 공유), VPC Network Peering(비전이적), **Network Connectivity Center(NCC)** | **Transit Gateway (TGW)** (허브-앤-스포크 전이적 라우팅), VPC Peering(비전이적), **RAM Subnet Sharing** |
 | **클라우드 서비스 사설 접근** | Private Google Access / Private Service Connect (PSC) | VPC Gateway Endpoint (S3/DynamoDB) / Interface Endpoint (AWS PrivateLink) |
@@ -98,7 +98,7 @@ AWS 네트워크는 전통적으로 **AZ(Availability Zone)를 명시적 장애 
 |---|---|---|
 | **배치 범위** | 단일 AZ의 Public Subnet에 배치되는 **Zonal 리소스** | 단일 VPC 내 여러 AZ에 걸쳐 동작하는 **Regional 리소스** |
 | **고가용성 및 확장 방식** | AZ 장애 격리와 Cross-AZ 트래픽 비용 방지를 위해 **AZ마다 별도 NAT Gateway + 개별 Private Route Table**을 수동 구성하는 것이 일반적 패턴 | VPC 내 워크로드가 활성화된 AZ의 트래픽 사용량에 맞춰 **AZ별로 자동 확장**되도록 설계됨 |
-| **서브넷 및 라우팅 구성** | AZ별 Public Subnet 생성 + AZ별 NAT Gateway 배치 + AZ별 Private Route Table 분기 필요 | 별도의 Public Subnet 구성 없이 VPC 단위 Regional NAT Gateway로 여러 AZ에 걸쳐 자동 확장되며, AZ별 라우트 복제 복잡도를 크게 줄임 (세부 라우팅·고정 IP 할당 정책은 최신 AWS 공식 문서 확인 필요) |
+| **서브넷 및 라우팅 구성** | AZ별 Public Subnet 생성 + AZ별 NAT Gateway 배치 + AZ별 Private Route Table 분기 필요 | NAT를 위한 Public Subnet 없이 VPC 단위 Regional NAT Gateway로 여러 AZ에 걸쳐 자동 확장되며(인터넷용 ALB 같은 퍼블릭 리소스를 둘 Public Subnet은 별도로 필요), AZ별 라우트 복제 복잡도를 크게 줄임 (세부 라우팅·고정 IP 할당 정책은 최신 AWS 공식 문서 확인 필요) |
 | **장애 격리 및 비용·운영 트레이드오프** | 타 AZ가 단일 Zonal NAT을 공유하면 Cross-AZ 과금 및 단일 AZ 장애 영향이 발생하므로 멀티 AZ 구성 시 관리 대상 증가. 단, **AZ별 고정 EIP 제어, AZ 단위 명시적 트래픽 격리, 기존 IaC/감사 체계 유지**가 필요할 때 유리 | 멀티 AZ 환경의 **운영 단순성과 자동 확장**에 강점. 단, Regional NAT Gateway가 기존 Zonal NAT Gateway를 **무조건 대체하는 것은 아니며**, 워크로드의 트래픽 패턴·AZ 수에 따른 **비용 구조, 지원 리전, 외부 허용목록(Allowlist)용 고정 IP 관리 요건**을 공식 문서 기준으로 비교해 선택해야 함 |
 
 ### AWS Global Accelerator와 Amazon CloudFront의 명확한 구분
@@ -109,7 +109,7 @@ GCP의 **Global External Application Load Balancer**와 AWS의 글로벌 진입 
 |---|---|---|
 | **GCP Global External Application LB** | 단일 글로벌 Anycast IP로 HTTP(S) 요청을 엣지에서 수신·TLS 종단한 뒤 구글 글로벌 백본을 통해 가장 가까운 정상 리전 백엔드로 라우팅하는 **글로벌 L7 로드밸런서** (캐싱은 Cloud CDN 연동) | 로드밸런싱과 글로벌 Anycast 진입점이 단일 서비스에 통합 |
 | **AWS Global Accelerator** | 정적 **Anycast IP**를 제공해 TCP/UDP(L4) 트래픽을 가장 가까운 AWS 엣지 로케이션으로 인입시키고, AWS 글로벌 백본을 거쳐 리전 엔드포인트(ALB, NLB, EC2 등)로 라우팅하는 **네트워크 가속·페일오버 서비스** | **고정 Anycast IP 기반의 글로벌 네트워크 진입점·빠른 리전 페일오버**가 목적일 때 ALB 앞단에 배치 (HTTP 캐싱 서비스가 아님) |
-| **Amazon CloudFront** | 전 세계 엣지 로케이션에서 HTTP/HTTPS 콘텐츠를 캐싱·배포하고 TLS 종단·WAF 연계를 수행하는 **CDN 및 엣지 캐싱 중심 서비스** | **정적/동적 콘텐츠 캐싱, 엣지 보안(WAF), HTTP(S) 전송 최적화**가 목적일 때 사용 (정적 Anycast IP 네트워크 가속기인 Global Accelerator와 목적이 다름) |
+| **Amazon CloudFront** | 전 세계 엣지 로케이션에서 HTTP/HTTPS 콘텐츠를 캐싱·배포하고 TLS 종단·WAF 연계를 수행하는 **CDN 및 엣지 캐싱 중심 서비스** | **정적/동적 콘텐츠 캐싱, 엣지 보안(WAF), HTTP(S) 전송 최적화**가 목적일 때 사용. 방화벽 허용 목록용 고정 IP가 필요하면 **CloudFront Anycast Static IP** 목록을 배포에 연결할 수 있지만, L4 가속·리전 페일오버가 목적인 Global Accelerator와는 여전히 역할이 다름 |
 
 ---
 
@@ -123,7 +123,8 @@ sequenceDiagram
     participant GCP_E as GCP Edge PoP (Anycast IP)
     participant GCP_B as GCP Backend (GKE NEG)
     participant R53 as AWS Route 53 (DNS Only)
-    participant AWS_EDGE as AWS Edge Data Plane<br/>(Global Accelerator OR CloudFront)
+    participant AWS_GA as AWS Global Accelerator<br/>(Static Anycast IP, L4)
+    participant AWS_CF as Amazon CloudFront<br/>(CDN Edge, L7)
     participant AWS_ALB as AWS Regional ALB
     participant AWS_B as AWS Backend (Private Subnets)
 
@@ -139,9 +140,12 @@ sequenceDiagram
         R53-->>C: Return Target Endpoint (ALB, Global Accelerator IP, or CloudFront)
         alt Direct to Regional ALB (via Route 53 Latency/Geo Routing)
             C->>AWS_ALB: 2a. HTTPS Request directly to Regional ALB
-        else Via Global Accelerator (Anycast L4) or CloudFront (CDN L7)
-            C->>AWS_EDGE: 2b. Data Traffic to Edge Entry (Anycast IP or CDN Edge)
-            AWS_EDGE->>AWS_ALB: Forward over AWS Backbone to Healthy Regional ALB
+        else Via Global Accelerator (L4 Network Acceleration)
+            C->>AWS_GA: 2b. TCP/UDP to Static Anycast IP
+            AWS_GA->>AWS_ALB: Forward over AWS Backbone to Healthy Regional Endpoint
+        else Via CloudFront (CDN, L7)
+            C->>AWS_CF: 2c. HTTPS Request to CDN Edge (Cache Hit -> Respond at Edge)
+            AWS_CF->>AWS_ALB: Cache Miss -> Forward to Origin (ALB)
         end
         AWS_ALB->>AWS_B: 3. L7 Load Balancing over VPC to Target Group
     end
@@ -208,7 +212,7 @@ gcloud compute routers nats create seoul-cloud-nat \
 
 1. **초기 CIDR 설계 시 IP 중첩(Overlap) 방지:** GCP Auto Mode VPC(`10.128.0.0/9` 자동 생성)나 AWS 기본 VPC(`172.31.0.0/16`)를 운영 환경에 그대로 쓰면, 추후 타 VPC Peering, 멀티클라우드 VPN/전용선(Cloud Interconnect ↔ Direct Connect), 온프레미스 연동 시 IP 대역 충돌로 대규모 마이그레이션이 불가피해집니다. 반드시 사전에 전사 IPAM 계획을 세우고 **Custom Mode VPC**로 구축해야 합니다.
 2. **Outbound NAT 포트 고갈(SNAT Port Exhaustion):** 대규모 데이터 수집 환경에서 외부 API나 SaaS로 동시 연결이 폭증하면 단일 NAT IP당 사용 가능한 포트 수가 고갈되어 연결 드롭이 발생합니다. GCP Cloud NAT에서는 **Dynamic Port Allocation**과 충분한 외부 IP 풀을, AWS NAT Gateway에서는 추가 Elastic IP 연결·모드별 확장 특성 파악 및 `ErrorPortAllocation` 알람을 구성해야 합니다.
-3. **Cross-AZ 및 Inter-Region 데이터 전송 비용(Data Transfer Cost) 인지:** GCP Global VPC가 리전 간 내부 통신을 기본으로 열어주더라도 **리전 간 트래픽과 Zone 간 트래픽에는 네트워크 전송 비용**이 부과됩니다. AWS 역시 Cross-AZ 트래픽 과금이 발생하므로, Kafka 브로커-컨슈머 통신이나 대규모 데이터 수집 트래픽이 불필요하게 Zone/Region을 넘나들지 않도록 Topology Aware Routing 및 동일 리전 배치를 설계해야 합니다.
+3. **Cross-AZ 및 Inter-Region 데이터 전송 비용(Data Transfer Cost) 인지:** GCP Global VPC가 리전 간 사설 라우팅을 자동으로 제공하더라도 **리전 간 트래픽과 Zone 간 트래픽에는 네트워크 전송 비용**이 부과됩니다. AWS 역시 Cross-AZ 트래픽 과금이 발생하므로, 대규모 데이터 수집 트래픽이 불필요하게 Zone/Region을 넘나들지 않도록 설계해야 합니다. 이때 Kubernetes Service의 Topology Aware Routing(`trafficDistribution: PreferSameZone`)은 Service를 거치는 일반 Pod 간 통신에만 적용됩니다. Kafka 클라이언트는 Service를 거치지 않고 파티션 Leader 브로커에 직접 연결하므로, Consumer의 Zone 간 읽기는 Kafka의 Rack-aware Follower Fetching(브로커 `broker.rack`, `replica.selector.class=org.apache.kafka.common.replica.RackAwareReplicaSelector`, Consumer `client.rack`)으로 같은 Zone의 Replica에서 읽도록 줄입니다. Producer 쓰기는 항상 Leader로 가므로 이 방식으로 줄어들지 않습니다.
 4. **GCP Shared VPC vs AWS Transit Gateway 선택 맥락:** GCP는 여러 팀의 프로젝트를 하나의 중앙 Host VPC에 붙이는 **Shared VPC** 모델이 주류인 반면, AWS는 팀/서비스별 독립 VPC를 만들고 **Transit Gateway**로 허브-앤-스포크 연결(또는 RAM Subnet Sharing)을 구성하는 패턴이 일반적입니다. 조직의 거버넌스와 보안 경계 모델에 맞춰 클라우드 네이티브 패턴을 따르는 것이 유지보수 비용을 줄입니다.
 
 ---

@@ -48,7 +48,7 @@ flowchart TB
 |---|---|---|---|
 | **System Pool** | Standard (On-Demand) | `kube-system` 애드온, 모니터링·로깅 에이전트, Ingress Controller, Webhook 서버 | 전용 Taint(`components.gke.io/gke-managed-components` 또는 커스텀 `dedicated=system:NoSchedule`) |
 | **Core / Stateful Pool** | Standard (On-Demand) | Kafka 브로커 등 Stateful 워크로드, 핵심 API의 **최소 보장 복제본(Baseline)** | 전용 레이블 + Taint/NodeAffinity |
-| **Spot Pool** | **Spot VM** | Stateless 데이터 수집 워커, 비동기 컨슈머, 재시도 가능한 배치/ETL, 장애 허용 Burst 복제본 | GKE Spot 레이블 및 Taint (`cloud.google.com/gke-spot=true:NoSchedule`) |
+| **Spot Pool** | **Spot VM** | Stateless 데이터 수집 워커, 비동기 컨슈머, 재시도 가능한 배치/ETL, 장애 허용 Burst 복제본 | GKE Spot 레이블(`cloud.google.com/gke-spot=true`, 자동 부여) + Taint(`cloud.google.com/gke-spot=true:NoSchedule`, Standard에서는 Node Pool 생성 시 `--node-taints`로 직접 추가하며 노드 자동 프로비저닝이 만든 풀에만 자동 부여) |
 
 ---
 
@@ -65,7 +65,7 @@ GKE 공식 Node System Config(Kubelet 설정)의 Graceful Node Shutdown 필드�
 | GKE 설정 필드 | 기본값 | 허용값 및 제약 조건 |
 |---|---|---|
 | `shutdownGracePeriodSeconds` | `30` | `0`, `30`, `120` (노드 전체 종료 유예 시간, 초) |
-| `shutdownGracePeriodCriticalPodsSeconds` | `15` | `0` ~ `120`, 반드시 `shutdownGracePeriodSeconds`보다 작아야 함 |
+| `shutdownGracePeriodCriticalPodsSeconds` | `15` | `shutdownGracePeriodSeconds`보다 작은 값 (`shutdownGracePeriodSeconds`를 함께 지정할 때만 유효) |
 
 * **기본 설정(30초 창) 기준 분배:**
   * **일반 Pod(Non-critical Pod) 할당 유예 시간:** **15초** (`shutdownGracePeriodSeconds`(30) - `shutdownGracePeriodCriticalPodsSeconds`(15))
@@ -79,9 +79,9 @@ GKE 공식 Node System Config(Kubelet 설정)의 Graceful Node Shutdown 필드�
   * `preStop` Hook은 `SIGTERM` 이전에 실행되지만, 별도의 추가 시간이 아니라 **Pod에 허용된 종료 유예 시간(노드 할당 시간과 `terminationGracePeriodSeconds` 중 짧은 값) 내부에서 차감**됩니다.
   * 예를 들어 기본 15초 환경에서 `preStop`에 `sleep 5`를 넣으면, 컨테이너가 `SIGTERM`을 받은 뒤 실제 요청 드레인과 데이터 Flush에 사용할 수 있는 시간은 최대 약 10초 내외로 줄어듭니다.
 * **GKE `1.35.0-gke.1171000` 이상에서의 종료 유예 시간 확장(`shutdownGracePeriodSeconds: 120`):**
-  * **GKE Control Plane `1.35.0-gke.1171000` 이상**에서 `shutdownGracePeriodSeconds: 120` 설정이 지원되며, 해당 Kubelet 시스템 설정을 Node Pool에 적용하려면 **Standard Upgrade Strategy**가 필요합니다.
+  * Standard Node Pool은 **GKE Control Plane `1.35.0-gke.1171000` 이상**에서 노드 시스템 구성(Node System Config)으로 `shutdownGracePeriodSeconds: 120`을 설정할 수 있습니다. 새 Node Pool 생성 시 지정하거나 기존 Node Pool의 노드 시스템 구성을 업데이트하며, Custom ComputeClass를 쓰면 `kubeletConfig` 필드로 지정합니다(GKE `1.36.0-gke.3204000` 이상).
   * 120초로 확장하더라도 일반 Pod에 항상 120초가 주어지는 것은 아니며, **`shutdownGracePeriodCriticalPodsSeconds` 설정 값에 따라 일반 Pod에 할당되는 시간(`120 - shutdownGracePeriodCriticalPodsSeconds`)이 달라집니다.** (예: Critical Pod를 15초로 두면 일반 Pod 최대 105초, Critical Pod를 30초로 두면 일반 Pod 최대 90초).
-  * 실제 프로덕션에 적용할 때는 지원 리전·머신 타입 및 Node Pool 구성 플래그 등 최신 Google Cloud GKE 공식 문서의 세부 적용 조건을 반드시 확인해야 합니다.
+  * Pod 매니페스트의 `terminationGracePeriodSeconds`를 더 크게 잡아도 이 유예 시간은 늘어나지 않으며, 어떤 Pod도 120초를 넘겨 받을 수 없습니다.
 
 ### Scheduling 및 Node Pool 선택 개념 구분 (Affinity, Taint/Toleration, Cluster Autoscaler)
 
@@ -92,11 +92,11 @@ Spot Node Pool과 Standard Node Pool을 함께 운영할 때는 아래 5가지 �
 | **`Taint` & `Toleration`** | Node → Pod (밀어냄/허용) | Taint가 걸린 노드에 일치하는 Toleration이 없는 Pod의 배치를 차단합니다. 단, Toleration을 가진 Pod가 **반드시 그 노드에만 배치되도록 강제하지는 않습니다.** |
 | **`Node Affinity` — `requiredDuringSchedulingIgnoredDuringExecution`** | Pod → Node (필수 제약, Hard) | 조건에 맞는 레이블을 가진 노드에만 배치됩니다. 조건을 만족하는 노드가 없으면 Pod는 `Pending`에 머무릅니다. |
 | **`Node Affinity` — `preferredDuringSchedulingIgnoredDuringExecution`** | Pod → Node (선호 가중치, Soft) | **이미 존재하는 Ready 노드들 사이에서** 조건에 맞는 노드에 스케줄링 점수(Weight)를 더 부여할 뿐입니다. |
-| **`Cluster Autoscaler` Node Pool 선택** | Pending Pod → Node Group 확장 | 스케줄링 실패(`Pending`)한 Pod를 배치할 수 있는 후보 Node Pool들을 시뮬레이션한 뒤, 설정된 Expander 정책(GKE 기본 `least-waste` 등)에 따라 확장할 풀을 선택합니다. |
+| **`Cluster Autoscaler` Node Pool 선택** | Pending Pod → Node Group 확장 | 스케줄링 실패(`Pending`)한 Pod를 배치할 수 있는 후보 Node Pool들을 시뮬레이션해 확장할 풀을 고릅니다. GKE에서는 Cluster Autoscaler가 관리형으로 동작해 `--expander` 같은 정책을 사용자가 지정하지 않으며, 후보 중 인스턴스 비용이 낮은 풀(Spot 포함)을 우선 확장하려고 시도하지만 이를 보장하지는 않습니다. |
 
 > **중요 — `preferredDuringSchedulingIgnoredDuringExecution`의 오해 주의:**
 > `preferred` Node Affinity는 **스케줄러의 선호 조건(Soft Scoring)**일 뿐, **Cluster Autoscaler가 Spot Node Pool을 우선 확장하도록 강제하거나, Spot 용량 부족(Stockout) 시 Standard Node Pool로 자동 폴백하도록 보장하는 설정이 아닙니다.**
-> 예를 들어 Standard Node Pool에 유휴 자원이 남아 있다면 스케줄러가 Standard 노드에 배치할 수 있고, 반대로 클러스터 자원이 부족해 Pod가 `Pending`이 되었을 때 Cluster Autoscaler는 `preferred` 가중치만으로 Spot 우선 확장·Standard 폴백 순서를 보장하지 않습니다. Spot 우선 확장 및 Standard 자동 폴백이 필요하다면 **Cluster Autoscaler의 Node Pool 구성(예: Priority 기반 확장 정책, GKE의 Node Pool 분리·Provisioning 전략)과 스케줄링 규칙을 별도로 검토·설계**해야 합니다.
+> 예를 들어 Standard Node Pool에 유휴 자원이 남아 있다면 스케줄러가 Standard 노드에 배치할 수 있고, 반대로 클러스터 자원이 부족해 Pod가 `Pending`이 되었을 때 Cluster Autoscaler는 `preferred` 가중치만으로 Spot 우선 확장·Standard 폴백 순서를 보장하지 않습니다. Spot 우선 확장 및 Standard 자동 폴백이 필요하다면 **GKE Custom ComputeClass의 `priorities` 규칙(예: Spot 규칙을 먼저, On-Demand 규칙을 다음에 두는 폴백 순서)처럼 확장 순서를 명시하는 수단과 스케줄링 규칙을 별도로 검토·설계**해야 합니다.
 {: .prompt-warning }
 
 ---
@@ -145,7 +145,7 @@ sequenceDiagram
 ### 장애·선점 상황에서도 안전하게 Flush하기 위한 애플리케이션 설계 방향
 
 * **작은 버퍼와 짧은 주기적 Flush:** 메모리에 수십 초치 데이터를 쌓아두지 않고, 작은 배치 크기·짧은 Flush 주기를 유지해 `SIGTERM` 시점에 남은 잔여 데이터를 수 초 내에 비울 수 있게 설계합니다.
-* **즉각적인 신규 소비/수신 중단:** `SIGTERM` 핸들러에서 즉시 헬스체크(`readinessProbe`)를 실패로 전환하고, HTTP 리스너/Kafka Consumer의 신규 폴링을 중단한 뒤 진행 중인 요청과 버퍼만 마무리합니다.
+* **수신 중단 순서:** Pod 종료가 시작되면 트래픽 대상에서 빠지는 처리(EndpointSlice의 Terminating 표시, kube-proxy·로드밸런서 반영)와 `SIGTERM` 전달이 동시에 진행되고, 트래픽 제외가 반영되는 데는 시간이 걸립니다. 따라서 `SIGTERM`을 받자마자 HTTP 리스너를 닫지 말고 `preStop`의 짧은 `sleep` 등으로 반영 시간을 둔 뒤 새 연결 수신을 멈추고 진행 중인 요청을 마무리합니다. Kafka Consumer는 신규 `poll()`을 멈추고 처리 중인 배치를 끝낸 뒤 오프셋을 커밋하고 `close()`합니다. `readinessProbe`를 실패로 바꾸는 방식은 Probe 주기만큼 늦게 반영되므로 보조 수단입니다.
 * **At-least-once 처리와 멱등성(Idempotency):** Kafka 컨슈머·수집 워커는 다운스트림(예: GCS/DB) 쓰기가 확인된 뒤에만 오프셋을 커밋하고, `SIGKILL`로 인해 동일 메시지가 재처리되더라도 문제가 없도록 다운스트림에서 멱등 처리·중복 제거를 고려합니다.
 
 ---
@@ -202,7 +202,7 @@ spec:
               app: stateless-collector
       containers:
         - name: collector
-          image: gcr.io/example-project/collector:1.8.0
+          image: asia-northeast3-docker.pkg.dev/example-project/data-pipeline/collector:1.8.0
           lifecycle:
             preStop:
               exec:
@@ -270,7 +270,7 @@ kubectl get events --all-namespaces --field-selector source=cluster-autoscaler \
 ## 8. 핵심 내용 정리
 
 * GKE 클러스터는 **System(Standard) / Core·Stateful(Standard) / Burst·Stateless(Spot)** 역할별로 Node Pool을 격리하는 것이 기본 원칙입니다.
-* 기본 GKE Graceful Node Shutdown(`shutdownGracePeriodSeconds: 30`, `shutdownGracePeriodCriticalPodsSeconds: 15`)에서는 **일반 Pod 15초 + 시스템/Critical Pod 15초**로 나뉘며, `preStop` 시간이 이 유예 시간에 포함되므로 Pod의 `terminationGracePeriodSeconds`를 크게 잡아도 노드 할당 시간을 초과해 보장되지 않습니다. `120`초 확장은 GKE Control Plane `1.35.0-gke.1171000` 이상과 Standard Upgrade Strategy 등 공식 조건을 확인해 적용해야 하며, 일반 Pod 할당 시간은 `shutdownGracePeriodCriticalPodsSeconds` 설정에 따라 달라집니다.
+* 기본 GKE Graceful Node Shutdown(`shutdownGracePeriodSeconds: 30`, `shutdownGracePeriodCriticalPodsSeconds: 15`)에서는 **일반 Pod 15초 + 시스템/Critical Pod 15초**로 나뉘며, `preStop` 시간이 이 유예 시간에 포함되므로 Pod의 `terminationGracePeriodSeconds`를 크게 잡아도 노드 할당 시간을 초과해 보장되지 않습니다. `120`초 확장은 Standard Node Pool 기준 GKE Control Plane `1.35.0-gke.1171000` 이상에서 노드 시스템 구성으로 적용하며, 일반 Pod 할당 시간은 `shutdownGracePeriodCriticalPodsSeconds` 설정에 따라 달라집니다.
 * `preferredDuringSchedulingIgnoredDuringExecution`은 스케줄러 선호 점수일 뿐 Spot 우선 확장이나 Standard 자동 폴백을 보장하지 않으므로, 폴백 아키텍처는 Cluster Autoscaler 및 Deployment 분리 전략과 함께 설계해야 합니다.
 * 종료 유예 시간만으로는 데이터 무손실을 보장할 수 없으므로 **짧은 Flush 주기, `SIGTERM` 즉각 대응, 멱등적 처리**가 필수입니다.
 
@@ -286,7 +286,8 @@ kubectl get events --all-namespaces --field-selector source=cluster-autoscaler \
 
 * [Google Cloud Docs — About GKE Node Pools](https://cloud.google.com/kubernetes-engine/docs/concepts/node-pools)
 * [Google Cloud Docs — Use Spot VMs in GKE](https://cloud.google.com/kubernetes-engine/docs/how-to/spot-vms)
-* [Google Cloud Docs — Graceful Node Shutdown on GKE](https://cloud.google.com/kubernetes-engine/docs/how-to/graceful-node-shutdown)
+* [Google Cloud Docs — Spot VMs (Termination and graceful shutdown)](https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms)
+* [Google Cloud Docs — About custom ComputeClasses](https://cloud.google.com/kubernetes-engine/docs/concepts/about-custom-compute-classes)
 * [Google Cloud Docs — Compute Engine Spot VMs Preemption Process](https://cloud.google.com/compute/docs/instances/spot#preemption)
-* [Kubernetes Official Docs — Graceful Node Shutdown](https://kubernetes.io/docs/concepts/architecture/nodes/#graceful-node-shutdown)
+* [Kubernetes Official Docs — Node Shutdowns](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/)
 * [Kubernetes Official Docs — Specifying a Disruption Budget for your Application (PDB)](https://kubernetes.io/docs/tasks/run-application/configure-pdb/)

@@ -63,11 +63,13 @@ flowchart TB
 
 Kubernetes는 Pod 내 모든 컨테이너의 `requests`/`limits` 조합에 따라 자동으로 **QoS Class**를 부여합니다.
 
-| QoS Class | 부여 조건 | 노드 메모리 압박 시 축출 / OOM 우선순위 |
+| QoS Class | 부여 조건 | 커널 OOM Killer 점수 (`oom_score_adj`) |
 |---|---|---|
-| **Guaranteed** | 모든 컨테이너에 CPU/Memory `requests`와 `limits`가 모두 설정되어 있고, `requests == limits`인 경우 | 가장 나중에 종료됨 (`oom_score_adj = -997`) |
-| **Burstable** | Guaranteed 조건은 아니지만, 최소 1개 컨테이너에 CPU 또는 Memory `requests`/`limits` 중 하나 이상 설정된 경우 | 중간 순위 (`requests` 대비 실제 사용 비율을 고려해 점수 계산) |
-| **BestEffort** | 모든 컨테이너에 `requests`와 `limits`가 전혀 설정되지 않은 경우 | 가장 먼저 종료됨 (`oom_score_adj = 1000`) |
+| **Guaranteed** | 모든 컨테이너에 CPU/Memory `requests`와 `limits`가 모두 설정되어 있고, `requests == limits`인 경우 | `-997`: OOM Killer가 가장 나중에 선택 |
+| **Burstable** | Guaranteed 조건은 아니지만, 최소 1개 컨테이너에 CPU 또는 Memory `requests`/`limits` 중 하나 이상 설정된 경우 | `min(max(2, 1000 - 1000 × memory requests ÷ 노드 메모리 용량), 999)`: 컨테이너 생성 시 정해지며, `requests.memory`가 클수록 점수가 낮아 늦게 선택 |
+| **BestEffort** | 모든 컨테이너에 `requests`와 `limits`가 전혀 설정되지 않은 경우 | `1000`: OOM Killer가 가장 먼저 선택 |
+
+> **Kubelet의 노드 압박 축출(Node-pressure Eviction)은 위 점수와 별개입니다.** Kubelet은 ① 사용량이 `requests`를 넘는지, ② Pod Priority, ③ `requests` 대비 초과 사용량 순으로 축출 대상을 고릅니다. 그래서 BestEffort Pod와 `requests`를 넘겨 쓰는 Burstable Pod가 먼저 축출되고, `requests` 이하로 쓰는 Burstable Pod와 Guaranteed Pod는 같은 단계에서 Priority 순으로 가장 나중에 축출됩니다.
 
 ### Node Placement 제약: Affinity, Taints/Tolerations, TopologySpreadConstraints
 
@@ -145,7 +147,7 @@ spec:
               app: stream-processor
       containers:
         - name: processor
-          image: gcr.io/example-project/stream-processor:2.1.0
+          image: asia-northeast3-docker.pkg.dev/example-project/data-pipeline/stream-processor:2.1.0
           resources:
             requests:
               cpu: "1000m"
@@ -173,7 +175,7 @@ kubectl get pods -n <namespace> --field-selector=status.phase=Failed
 
 ### 모니터링 메트릭 확인 포인트
 * **CPU Throttling 확인:** `container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total` 비율이 높다면(`> 10~20%` 지속) CPU `limits`가 과도하게 낮아 latency 병목이 발생하고 있을 가능성이 큽니다.
-* **Memory 압박 확인:** `container_memory_working_set_bytes`와 `limits.memory`의 근접도를 추적합니다. 리눅스 파일시스템 페이지 캐시 중 회수 가능한 영역을 제외한 `working_set`이 Kubelet의 Eviction 및 OOM 판단과 밀접합니다.
+* **Memory 압박 확인:** `container_memory_working_set_bytes`와 `limits.memory`의 근접도를 추적합니다. `working_set`은 전체 사용량에서 `inactive_file`(비활성 페이지 캐시)을 뺀 값으로 Kubelet의 축출 판단(`memory.available`)에 쓰이지만, `active_file` 캐시를 포함하므로 컨테이너 OOMKill이 임박했는지는 `container_memory_rss` 같은 익명 메모리 지표와 함께 판단합니다.
 
 ---
 

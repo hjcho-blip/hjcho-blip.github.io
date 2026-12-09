@@ -29,11 +29,12 @@ flowchart LR
 
     subgraph KAFKA["Apache Kafka Cluster"]
         direction TB
-        B1["Broker 1<br/>Topic-A P0 (Leader), P1 (Follower)"]
-        B2["Broker 2<br/>Topic-A P1 (Leader), P2 (Follower)"]
-        B3["Broker 3<br/>Topic-A P2 (Leader), P0 (Follower)"]
-        B1 <-->|"Replication (ISR)"| B2
-        B2 <-->|"Replication (ISR)"| B3
+        B1["Broker 1<br/>Topic-A P0 (Leader), P1·P2 (Follower)"]
+        B2["Broker 2<br/>Topic-A P1 (Leader), P0·P2 (Follower)"]
+        B3["Broker 3<br/>Topic-A P2 (Leader), P0·P1 (Follower)"]
+        B1 <-->|"Follower Fetch (ISR)"| B2
+        B2 <-->|"Follower Fetch (ISR)"| B3
+        B1 <-->|"Follower Fetch (ISR)"| B3
     end
 
     COL -->|"Batched Produce<br/>(acks, compression)"| KAFKA
@@ -65,11 +66,11 @@ flowchart LR
 2. **OS Page Cache 활용:** Kafka 브로커는 JVM Heap에 대량의 메시지를 캐싱하지 않고 리눅스 커널의 **Page Cache**에 크게 의존합니다. 덕분에 거대한 JVM GC(Stop-the-World) 부담을 줄이고, Producer가 막 쓴 데이터를 Consumer가 읽을 때 디스크 물리 읽기 없이 Page Cache에서 즉시 반환합니다.
 3. **Zero-Copy (`sendfile` 시스템 콜):** 일반적인 파일 전송은 `Page Cache → User Space(JVM) → Kernel Socket Buffer → NIC` 경로를 거치며 유저/커널 공간 간 복사와 컨텍스트 스위칭이 발생합니다. `sendfile()`의 핵심은 **커널의 Page Cache 데이터를 User Space(JVM)로 복사하는 과정을 생략**하고, 커널 소켓 경로와 DMA를 통해 **`Page Cache → Kernel Socket Buffer → NIC DMA`**(NIC가 Scatter-Gather DMA를 지원하면 소켓 버퍼에 데이터 대신 디스크립터만 전달)로 전송해 CPU 부하와 메모리 복사를 줄이는 것입니다. 단, **TLS(SSL) 암호화**가 활성화되어 있거나 브로커에서 메시지 포맷 변환·재압축 등 페이로드 가공이 필요한 경우에는 User Space 처리가 개입되어 순수 Zero-Copy 경로를 사용할 수 없거나 데이터 전송 경로가 달라질 수 있습니다.
 
-### 내구성과 가용성의 균형: `replication.factor`, `min.insync.replicas`, `acks=all`
+### 내구성과 가용성의 균형: 복제 계수(Replication Factor), `min.insync.replicas`, `acks=all`
 
 대규모 데이터 수집에서 내구성과 가용성의 트레이드오프를 정확히 설계하려면 세 가지 설정의 역할을 반드시 분리해서 이해해야 합니다.
 
-* **`replication.factor=3` (토픽 설정):** 파티션당 Replica를 총 3개(Leader 1개 + Follower 2개) 구성해 서로 다른 브로커에 분산 저장합니다.
+* **복제 계수 3 (토픽 생성 시 `--replication-factor 3`으로 지정, 브로커 기본값은 `default.replication.factor`):** 파티션당 Replica를 총 3개(Leader 1개 + Follower 2개) 구성해 서로 다른 브로커에 분산 저장합니다.
 * **`min.insync.replicas=2` (브로커/토픽 설정):** Producer가 `acks=all`로 쓰기를 요청할 때, 브로커가 쓰기를 **허용하기 위해 필요한 최소 ISR(In-Sync Replica) 개수**를 정의합니다.
 * **`acks=all` (또는 `-1`, Producer 설정):** Producer가 전체 Replica 개수(3개)를 고정으로 기다리는 것이 아니라, **현재 ISR 집합에 속한 모든 Replica의 응답을 기다리도록** 지정합니다.
 
@@ -79,7 +80,7 @@ flowchart LR
 |---|---|---|
 | **ISR = 3** (정상) | 허용 | **현재 ISR에 속한 3개 Replica 모두**의 복제 응답을 기다림 |
 | **ISR = 2** (브로커 1대 장애 또는 Follower 1대 지연으로 ISR 축소) | 허용 | **현재 ISR에 남아 있는 2개 Replica 모두**의 복제 응답을 기다림 |
-| **ISR = 1** (브로커 2대 장애 또는 Follower 2대 동기화 지연) | **거부 가능** | `min.insync.replicas=2` 조건을 만족하지 못하므로 쓰기가 거부될 수 있음 (`NotEnoughReplicasException` / `NotEnoughReplicasAfterAppendException`) |
+| **ISR = 1** (브로커 2대 장애 또는 Follower 2대 동기화 지연) | **거부** | `acks=all` 쓰기는 Leader가 기록하기 전에 거부됨(`NotEnoughReplicasException`). Leader에 이미 기록된 뒤 ISR이 줄어 조건을 채우지 못하면 `NotEnoughReplicasAfterAppendException`이 반환됨. `acks=0`/`acks=1` 쓰기는 이 검사를 받지 않음 |
 
 `acks` 옵션별 기본 동작 비교는 다음과 같습니다.
 
@@ -116,24 +117,27 @@ sequenceDiagram
     participant L as Partition Leader Broker
     participant F as In-Sync Follower Broker(s)
     participant C as Sink Consumer (GKE Pod)
+    participant GC as Group Coordinator Broker
     participant GCS as Google Cloud Storage
 
     P->>P: Accumulate Records in RecordAccumulator<br/>(until batch.size or linger.ms) & Compress (lz4/zstd)
     P->>L: ProduceRequest (acks=all)
     L->>L: Check ISR >= min.insync.replicas & Append to Log (Page Cache)
-    F->>L: FetchRequest (Pull Replication)
+    F->>L: FetchRequest (Pull Replication, fetchOffset)
+    L-->>F: Record Batch
     F->>F: Append & Update LEO
-    F-->>L: Acknowledge Offset (All Current ISR Caught Up -> HW Advances)
+    F->>L: Next FetchRequest (fetchOffset = new LEO)
+    L->>L: All Current ISR Reached Offset -> HW Advances
     L-->>P: ProduceResponse (Success)
     C->>L: FetchRequest (Up to High Watermark)
     L-->>C: Record Batch (Zero-Copy)
     C->>C: Buffer Records by Size / Time Flush Window
     C->>GCS: Upload Partitioned Object (e.g., Parquet/JSONL)
     GCS-->>C: 200 OK
-    C->>L: Commit Offset (__consumer_offsets)
+    C->>GC: OffsetCommit (stored in __consumer_offsets)
 ```
 
-**주의할 점:** Consumer가 메시지를 읽자마자 오프셋을 자동 커밋(`enable.auto.commit=true`)하면, GCS 업로드가 실패하거나 Pod가 [Spot VM 선점](/posts/gke-node-pool-spot-vm/) 등으로 중단되었을 때 **실제 저장은 안 됐는데 오프셋만 넘어간 데이터 유실**이 발생할 수 있습니다. 안전한 적재를 위해서는 **GCS 업로드 성공 확인 후 수동 오프셋 커밋(At-least-once)**을 수행하고, 다운스트림(Composer/DW)에서 중복 제거(Idempotent 처리)를 고려하는 것이 일반적입니다.
+**주의할 점:** Follower는 별도의 ACK를 보내지 않고, 다음 FetchRequest의 `fetchOffset`으로 복제 진행 상황을 Leader에 알립니다. 오프셋 커밋은 파티션 Leader가 아니라 Consumer Group을 담당하는 **Group Coordinator 브로커**로 보내져 `__consumer_offsets`에 저장됩니다. 자동 커밋(`enable.auto.commit=true`)은 `poll()`을 호출할 때 `auto.commit.interval.ms`(기본 5초) 간격으로 직전 `poll()`이 반환한 레코드까지의 오프셋을 커밋하므로, 여러 번의 `poll()`에 걸쳐 버퍼링한 뒤 GCS에 올리는 구조에서는 GCS 업로드가 실패하거나 Pod가 [Spot VM 선점](/posts/gke-node-pool-spot-vm/) 등으로 중단되었을 때 **실제 저장은 안 됐는데 오프셋만 넘어간 데이터 유실**이 발생할 수 있습니다. 안전한 적재를 위해서는 **GCS 업로드 성공 확인 후 수동 오프셋 커밋(At-least-once)**을 수행하고, 다운스트림(Composer/DW)에서 중복 제거(Idempotent 처리)를 고려하는 것이 일반적입니다.
 
 ---
 
@@ -156,10 +160,12 @@ delivery.timeout.ms=120000
 enable.auto.commit=false
 # Stop-the-world 리밸런싱 대신 점진적 협력 리밸런싱 사용
 partition.assignment.strategy=org.apache.kafka.clients.consumer.CooperativeStickyAssignor
-# 처리 시간이 긴 배치 작업에서 불필요한 리밸런싱 방지
-max.poll.records=500
-max.poll.interval.ms=300000
-session.timeout.ms=45000
+# 한 번의 poll() 배치 처리 시간이 길어 리밸런싱이 반복될 때:
+# 배치 크기를 줄이고(기본 500) poll() 간 최대 허용 시간을 늘림(기본 300000)
+max.poll.records=200
+max.poll.interval.ms=600000
+# session.timeout.ms(기본 45000)는 처리 시간이 아니라 Heartbeat 스레드 기반 생존 감지용이므로
+# 처리 지연 대응에는 위 두 값을 조정하고, 이 값은 기본값을 유지
 ```
 
 ### 실무 상태 점검 CLI 예시
@@ -200,7 +206,7 @@ kafka-consumer-groups.sh --bootstrap-server <broker:9092> --describe --group <co
 ## 8. 핵심 내용 정리
 
 * 대규모 데이터 수집 파이프라인에서 Kafka는 **수집(Producer)과 적재/처리(Consumer·GCS·Composer)를 분리**하는 영속적 완충 계층이며, 순차 디스크 I/O·OS Page Cache·Zero-Copy로 높은 처리량을 달성합니다.
-* **`RF=3`, `min.insync.replicas=2`, `acks=all`** 조합은 ISR이 최소 2개 유지되는 동안 현재 ISR 전체(ISR 3개면 3개, 2개면 2개)에 복제된 쓰기 내구성을 확보하기 위한 구성이며, ISR이 1개로 축소되면 쓰기가 거부될 수 있고 Leader 장애 시 일시적인 가용성 저하가 발생할 수 있습니다.
+* **`RF=3`, `min.insync.replicas=2`, `acks=all`** 조합은 ISR이 최소 2개 유지되는 동안 현재 ISR 전체(ISR 3개면 3개, 2개면 2개)에 복제된 쓰기 내구성을 확보하기 위한 구성이며, ISR이 1개로 축소되면 `acks=all` 쓰기가 거부되고 Leader 장애 시 일시적인 가용성 저하가 발생할 수 있습니다.
 * 운영 장애 분석 시에는 **파티션별 Lag 분포(전체 vs Skew), Rebalancing 빈도(`max.poll.interval.ms`), URP(Under-Replicated Partitions) 및 ISR 변동** 지표를 가장 먼저 확인해야 합니다.
 
 

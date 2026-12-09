@@ -5,7 +5,7 @@ categories: [Kubernetes, Networking & Storage]
 tags: [kubernetes, networking, cni, kube-proxy, gke]
 mermaid: true
 math: true
-description: "Kubernetes 네트워크 모델 3원칙, Linux Network Namespace와 veth pair, CNI 플러그인 호출 규격, kube-proxy(iptables/IPVS/eBPF)와 GKE VPC-native 네트워킹 동작 원리를 분석합니다."
+description: "Kubernetes 네트워크 모델 3원칙, Linux Network Namespace와 veth pair, CNI 플러그인 호출 규격, kube-proxy(iptables/nftables/IPVS)와 eBPF 데이터플레인, GKE VPC-native 네트워킹 동작 원리를 분석합니다."
 ---
 
 > **Scope:** 본 문서는 Kubernetes 공식 네트워킹 문서, CNI 스펙, 그리고 GKE VPC-native / Dataplane V2 공식 가이드를 기반으로 정리한 **기술 연구 + GKE 운영 관점** 문서입니다.
@@ -96,15 +96,16 @@ CNI는 컨테이너 런타임(CRI)과 네트워크 플러그인 사이의 표준
 > **GKE VPC-native 및 Dataplane V2:** GKE의 기본 모드인 VPC-native 클러스터는 VPC 서브넷의 **Secondary IP Range**를 노드별 Pod CIDR(기본 `/24`, 노드당 최대 110 Pod 기준 256 IP 할당)로 Alias IP 형태로 배정합니다. 여기에 **GKE Dataplane V2**를 활성화하면 Cilium 기반 eBPF 데이터플레인이 `kube-proxy`와 NetworkPolicy 처리를 커널 레벨에서 직접 수행합니다.
 {: .prompt-info }
 
-### Service 추상화와 `kube-proxy` (iptables / IPVS / eBPF)
+### Service 추상화와 `kube-proxy` (iptables / nftables / IPVS) 및 eBPF 데이터플레인
 
 Pod IP는 재시작·스케일링에 따라 수시로 바뀌므로, 안정적인 진입점으로 **Service(ClusterIP)**를 사용합니다. ClusterIP는 실제 인터페이스에 바인딩된 IP가 아니라 **가상 IP(VIP)**입니다.
 
 1. `EndpointSlice Controller`가 Service의 Label Selector와 일치하고 `Ready` 상태인 Pod IP 목록을 `EndpointSlice` 오브젝트로 유지합니다.
-2. 각 노드의 `kube-proxy`(또는 eBPF 에이전트)가 Service와 EndpointSlice를 Watch하며 노드의 패킷 변환 규칙을 갱신합니다.
+2. 각 노드의 `kube-proxy`(또는 kube-proxy를 대체하는 eBPF 에이전트)가 Service와 EndpointSlice를 Watch하며 노드의 패킷 변환 규칙을 갱신합니다. Linux에서 kube-proxy 모드는 `iptables`(기본값), `nftables`, `ipvs` 세 가지입니다.
    * **iptables 모드:** 패킷이 목적지 ClusterIP로 향하면 `PREROUTING`/`OUTPUT` 체인의 DNAT 규칙을 순차 평가해 랜덤 확률로 특정 Pod IP로 목적지 주소를 변환합니다. Service 수가 수천 개 이상으로 늘어나면 선형 탐색($O(N)$) 비용이 커집니다.
-   * **IPVS 모드:** 커널의 해시 테이블 기반 L4 로드밸런서를 사용해 $O(1)$ 시간 복잡도로 룩업하며, Round-Robin, Least Connections 등 다양한 알고리즘을 지원합니다.
-   * **eBPF 모드 (Cilium / GKE Dataplane V2):** 소켓 레벨(`connect()` 등)에서 eBPF 맵을 직접 조회해 DNAT을 수행하므로 `iptables` 체인 순회 비용을 제거하고 NetworkPolicy 가시성을 높입니다.
+   * **nftables 모드 (v1.33 GA, 커널 5.13 이상):** iptables의 후속 API인 `nftables`로 규칙을 구성합니다. 엔드포인트 변경을 iptables 모드보다 빠르고 효율적으로 반영하고, 수만 개 Service 규모의 클러스터에서는 커널의 패킷 처리도 더 효율적입니다. Kubernetes는 향후 기본값을 nftables로 바꿀 예정이라고 안내합니다.
+   * **IPVS 모드 (v1.35부터 Deprecated):** 커널의 해시 테이블 기반 L4 로드밸런서를 사용해 $O(1)$로 룩업하고 Round-Robin, Least Connections 등의 알고리즘을 지원하지만, v1.40부터 기본 비활성화, v1.43에서 제거될 예정이므로 신규 구성에는 권장되지 않습니다.
+3. **kube-proxy 대체 데이터플레인 (Cilium / GKE Dataplane V2):** kube-proxy의 한 모드가 아니라 kube-proxy를 대신하는 별도 구현입니다. 소켓 연결(`connect()`) 시점에 eBPF 맵을 조회해 목적지 주소를 Pod IP로 바로 바꾸는 소켓 레벨 로드밸런싱을 사용하므로 `iptables` 체인 순회 비용이 없고, 연결 추적도 커널 `nf_conntrack` 대신 자체 eBPF CT 맵을 사용합니다.
 
 ---
 
@@ -116,7 +117,7 @@ Node A의 Pod 1(`10.4.0.11`)이 `http://api-svc:80`으로 요청을 보내 Node 
 sequenceDiagram
     participant P1 as Pod 1 (10.4.0.11)
     participant DNS as CoreDNS / kube-dns
-    participant KP as Node A Dataplane (kube-proxy / eBPF)
+    participant KP as Node A kube-proxy (iptables / nftables)
     participant VPC as VPC Network (Underlay)
     participant P3 as Pod 3 (10.4.1.15)
 
@@ -132,6 +133,8 @@ sequenceDiagram
 ```
 
 응답 패킷이 Pod 1로 돌아올 때 Linux 커널의 **`conntrack`(Connection Tracking)** 테이블을 참조해 출발지 IP를 다시 ClusterIP로 복원(Reverse NAT)해야 Pod 1의 TCP 스택이 정상 세션으로 인식합니다.
+
+> 위 흐름과 아래 `nf_conntrack` 점검 항목은 **kube-proxy(netfilter 기반) 노드** 기준입니다. Cilium·GKE Dataplane V2 같은 eBPF 데이터플레인에서 소켓 레벨 변환이 적용되는 경로는 패킷 단위 DNAT·Reverse NAT 단계가 생략되고, 연결 추적도 eBPF CT 맵에서 이뤄지므로 Cilium 측 지표로 점검합니다.
 
 ---
 
@@ -204,7 +207,7 @@ kubectl run net-debug --rm -i --tty --image=nicolaka/netshoot -- \
    * 먼저 `kubectl get endpointslices`로 대상 Pod IP가 실제로 등록되어 있는지 확인합니다. 비어 있다면 Service의 `selector` 오타 또는 Pod의 `readinessProbe` 실패가 원인입니다.
    * Endpoint는 정상인데 통신이 차단된다면 `NetworkPolicy` 적용 여부를 확인합니다.
 3. **고트래픽 환경에서의 간헐적 DNS 타임아웃 또는 패킷 드롭:**
-   * 리눅스 `conntrack` 테이블 포화(`nf_conntrack: table full, dropping packet`) 여부를 노드 메트릭/커널 로그로 확인합니다.
+   * kube-proxy 노드라면 리눅스 `conntrack` 테이블 포화(`nf_conntrack: table full, dropping packet`) 여부를 노드 메트릭/커널 로그로 확인합니다. eBPF 데이터플레인이라면 eBPF CT 맵 사용량을 함께 봅니다.
    * 짧은 수명의 UDP DNS 질의가 많다면 **NodeLocal DNSCache** 도입 및 `ndots:5`로 인한 불필요한 search domain 질의 폭증을 점검해야 합니다.
 
 ---
@@ -220,7 +223,7 @@ kubectl run net-debug --rm -i --tty --image=nicolaka/netshoot -- \
 ## 8. 핵심 내용 정리
 
 * Kubernetes 네트워킹은 **모든 Pod에 NAT 없이 통신 가능한 고유 IP 부여**를 전제로 하며, CNI 플러그인이 `veth` pair·Network Namespace·IPAM을 통해 이를 구현합니다.
-* Service의 ClusterIP는 가상 IP이며, `EndpointSlice`를 기반으로 `kube-proxy`(iptables/IPVS) 또는 **eBPF(Cilium / GKE Dataplane V2)**가 DNAT과 `conntrack`으로 트래픽을 실제 Pod IP로 전달합니다.
+* Service의 ClusterIP는 가상 IP이며, `EndpointSlice`를 기반으로 `kube-proxy`(iptables/nftables/IPVS)가 DNAT과 `conntrack`으로, 또는 kube-proxy를 대체하는 **eBPF 데이터플레인(Cilium / GKE Dataplane V2)**이 소켓 레벨 주소 변환으로 트래픽을 실제 Pod IP로 전달합니다.
 * GKE 운영 시에는 **VPC-native Secondary IP 대역(노드당 Pod CIDR 크기)**, `conntrack` 한계, DNS 질의 부하(NodeLocal DNSCache)를 핵심 모니터링 지표로 관리해야 합니다.
 
 

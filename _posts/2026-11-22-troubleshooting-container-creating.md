@@ -114,12 +114,13 @@ kubectl get pod "$POD" -n "$NS" \
 NODE=$(kubectl get pod "$POD" -n "$NS" -o jsonpath='{.spec.nodeName}')
 echo "Scheduled Node: $NODE"
 
-# 2단계: 시간순으로 정렬된 해당 네임스페이스 최근 이벤트 확인
-kubectl get events -n "$NS" --sort-by='.lastTimestamp' | grep "$POD"
+# 2단계: 해당 Pod의 이벤트를 시간순으로 확인 (kubectl v1.26 이상)
+kubectl events -n "$NS" --for "pod/$POD"
 
 # 3단계: 배치된 노드의 상태(Pressure, Allocatable vs Allocated, PodCIDR) 확인
-kubectl describe node "$NODE" | sed -n '/Conditions:/,/System Info:/p'
-kubectl get pods --all-namespaces --field-selector "spec.nodeName=$NODE" --no-headers | wc -l
+kubectl describe node "$NODE" | sed -n '/Conditions:/,/Events:/p'   # Conditions, Allocatable, PodCIDR, Allocated resources 포함
+# 종료된(Succeeded/Failed) Pod를 빼고 노드의 실행 중 Pod 수 집계 (max-pods 한도와 비교)
+kubectl get pods --all-namespaces --field-selector "spec.nodeName=$NODE,status.phase!=Succeeded,status.phase!=Failed" --no-headers | wc -l
 
 # 4단계: 스토리지 이슈 의심 시 PVC 및 VolumeAttachment 확인
 kubectl get pvc -n "$NS"
@@ -202,5 +203,5 @@ spec:
 * [Kubernetes Official Docs — Pod Lifecycle (Pod Phase & Container States)](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/)
 * [Kubernetes Official Docs — Debug Running Pods](https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/)
 * [Kubernetes Official Docs — Volumes & Projected Volumes](https://kubernetes.io/docs/concepts/storage/volumes/)
-* [Google Cloud Docs — Troubleshoot GKE Workloads](https://cloud.google.com/kubernetes-engine/docs/troubleshooting/workloads)
+* [Google Cloud Docs — Troubleshoot deployed workloads](https://cloud.google.com/kubernetes-engine/docs/troubleshooting/deployed-workloads)
 * [Google Cloud Docs — GKE Image Streaming](https://cloud.google.com/kubernetes-engine/docs/how-to/image-streaming)

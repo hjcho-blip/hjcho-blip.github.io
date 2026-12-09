@@ -67,7 +67,7 @@ flowchart TB
 |---|---|---|
 | **kubelet** | 각 노드에서 실행되는 에이전트. 자신에게 할당된 PodSpec을 감시하고 CRI(컨테이너 런타임) 및 CSI(볼륨) 호출을 조율하며 Pod 상태를 보고 | Pod 네트워크(CNI) 구성은 Container Runtime이 Sandbox 생성 시 CNI 플러그인을 호출해 수행 |
 | **Container Runtime** | OCI 표준 이미지를 가져와 컨테이너 프로세스를 생성·격리·실행 (`containerd`, `CRI-O`) | CRI(Container Runtime Interface) gRPC로 kubelet과 통신 |
-| **kube-proxy** | Service 추상화를 노드 레벨의 네트워크 규칙(`iptables`, `IPVS`)으로 구현 | Cilium/GKE Dataplane V2 환경에서는 eBPF가 대체 |
+| **kube-proxy** | Service 추상화를 노드 레벨의 네트워크 규칙(`iptables`, `nftables`, `IPVS`)으로 구현. 기본값은 `iptables`, `nftables` 모드는 v1.33 GA, `IPVS` 모드는 v1.35부터 Deprecated | Cilium/GKE Dataplane V2 환경에서는 kube-proxy 대신 eBPF 데이터플레인이 Service를 처리 |
 
 ---
 
@@ -175,7 +175,7 @@ kubectl get deployment <deployment-name> -n <namespace> -o jsonpath='{.metadata.
 
 ## 7. 운영 관점에서 주의할 점
 
-1. **대규모 List 요청 및 비효율적 클라이언트 주의:** 모니터링 에이전트나 자체 운영 스크립트가 `resourceVersion=""` 없이 대량의 리소스를 빈번하게 `LIST`하면 API Server 메모리 급증과 etcd 지연으로 이어질 수 있습니다. 가능하면 Informer(Watch) 패턴을 사용하거나 `resourceVersion="0"`(API Server 캐시 조회) 옵션을 상황에 맞게 검토해야 합니다.
+1. **대규모 List 요청 및 비효율적 클라이언트 주의:** 모니터링 에이전트나 자체 운영 스크립트가 페이지네이션(`limit`/`continue`) 없이 대량의 리소스를 빈번하게 `LIST`하면 API Server 메모리 사용과 부하가 크게 늘 수 있습니다. `resourceVersion`을 지정하지 않거나 `""`로 두면 최신 상태를 보장하는 일관된 읽기(Most Recent)가 되므로, 반복 조회 대신 Informer(List-Watch) 패턴을 사용하고, 약간 오래된 데이터를 허용할 수 있을 때만 `resourceVersion="0"`(API Server 캐시에서 조회)을 검토합니다.
 2. **매니지드 Control Plane(GKE 등)의 책임 경계 이해:** GKE는 Control Plane의 가용성과 업그레이드를 관리해 주지만, 사용자가 설치한 **Mutating/Validating Admission Webhook**의 장애(예: Webhook 서버 Pod 다운 + `failurePolicy: Fail`)는 클러스터 전체의 Pod 생성이나 노드 갱신을 마비시킬 수 있습니다. 시스템 네임스페이스(`kube-system`)는 `namespaceSelector`로 제외하는 방어 설계가 필수적입니다.
 3. **etcd 크기 및 오브젝트 누적 관리:** 완료된 `Job`/`Pod`나 오래된 `Event`, 거대한 `ConfigMap`/`Secret`이 정리되지 않고 누적되면 etcd 스냅샷 및 압축(Compaction) 부담이 커집니다. Job에는 `ttlSecondsAfterFinished`를 지정하는 습관이 필요합니다.
 
