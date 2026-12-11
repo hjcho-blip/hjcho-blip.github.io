@@ -29,7 +29,7 @@ order: 4
 
 * **GCP & GKE 플랫폼 운영**
   * GCP·GKE 기반 대규모 데이터 수집 플랫폼 운영
-  * VM 기반 수집 시스템의 GKE·Managed Kafka 전환: 운영 전환 절차 정리와 단계별 진행 담당, 운영 트래픽 미러링으로 신규 환경을 사전 검증
+  * VM 기반 수집 시스템의 GKE·Managed Kafka 전환: 운영 전환 절차 정리와 단계별 진행 담당, 운영 트래픽 미러링 검증에서 유입·처리량 지표 확인
   * 트래픽 급증 구간 분석을 바탕으로 한 HPA 설정 변경, Node Pool 전환과 Spot·On-Demand 혼합 Node Pool 운영
 * **데이터 수집 파이프라인 운영**
   * Managed Kafka 기반 수집 파이프라인 운영 지원, Consumer 처리량 모니터링과 편차 분석
